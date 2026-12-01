@@ -8,7 +8,7 @@ const fs = require("fs");
 const os = require("os");
 
 const PROGRAM_ID = new PublicKey("EMrHDb9yk3cjnnj2czRa7MRi6PTjWJukUnZ2Zt3jWNv6");
-const RPC = "https://devnet.helius-rpc.com/?api-key=607fb582-f22d-48ff-be88-cde253c0f014";
+const RPC = process.env.NEXT_PUBLIC_RPC_URL || "https://api.devnet.solana.com";
 
 const connection = new Connection(RPC, "confirmed");
 const payer = Keypair.fromSecretKey(

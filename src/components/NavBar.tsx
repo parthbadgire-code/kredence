@@ -29,8 +29,10 @@ export default function NavBar() {
         {/* Links */}
         <div className="flex items-center gap-1 sm:gap-4 flex-1 justify-center">
           {links.map((link) => {
-            const isActive = link.exact 
-              ? pathname === link.href 
+            const isActive = link.exact
+              ? pathname === link.href
+              : link.href === "/disputes"
+              ? pathname.startsWith("/dispute")
               : pathname.startsWith(link.href);
             return (
               <Link
@@ -49,8 +51,12 @@ export default function NavBar() {
           })}
         </div>
 
-        {/* Wallet */}
-        <div className="flex items-center justify-end">
+        {/* Wallet & Network */}
+        <div className="flex items-center justify-end gap-2.5">
+          <span className="hidden md:inline-flex items-center gap-1.5 rounded-full border border-emerald-800/40 bg-emerald-950/30 px-2.5 py-1 text-[11px] font-mono text-emerald-300">
+            <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
+            Devnet
+          </span>
           <WalletMultiButton />
         </div>
 

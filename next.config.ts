@@ -1,7 +1,7 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  webpack: (config, { isServer }) => {
+  webpack: (config, { isServer, webpack }) => {
     if (!isServer) {
       // Solana web3.js and wallet adapters rely on these Node.js built-ins.
       // Webpack must polyfill them for the browser bundle.
@@ -15,7 +15,6 @@ const nextConfig: NextConfig = {
         fs: false,
       };
 
-      const webpack = require("webpack");
       config.plugins.push(
         new webpack.ProvidePlugin({
           Buffer: ["buffer", "Buffer"],

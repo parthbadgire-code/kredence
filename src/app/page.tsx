@@ -1,20 +1,34 @@
 "use client";
 
 import { useState, useCallback, useRef, useEffect } from "react";
+import Link from "next/link";
 import { useWallet, useConnection } from "@solana/wallet-adapter-react";
 import { WalletMultiButton } from "@solana/wallet-adapter-react-ui";
 import { Program, AnchorProvider, web3, Idl, BN } from "@coral-xyz/anchor";
 import { PublicKey, SystemProgram, LAMPORTS_PER_SOL } from "@solana/web3.js";
 import CryptoJS from "crypto-js";
+import { Copy, Check, Share2, ExternalLink, ShieldCheck } from "lucide-react";
 import IDL from "@/lib/idl.json";
 import BackgroundCanvas from "@/components/BackgroundCanvas";
+import { useToast } from "@/components/ToastProvider";
 import {
+  PROGRAM_ID,
   BUBBLEGUM_PROGRAM_ID,
   SPL_NOOP_PROGRAM_ID,
   SPL_ACCOUNT_COMPRESSION_ID,
   MERKLE_TREE_ADDRESS,
+  LICENSE_FEE_LAMPORTS,
+  CONTENT_ACCOUNT_SIZE,
+  DISPUTE_ACCOUNT_SIZE,
   deriveContentRecordPDA,
+  saveLocalLicense,
 } from "@/lib/constants";
+import {
+  truncateSig,
+  getExplorerUrl,
+  getAddressExplorerUrl,
+  getBlinkUrl,
+} from "@/lib/utils";
 
 // ─── Types ───────────────────────────────────────────────────
 type StatusType = "idle" | "loading" | "success" | "error" | "warn";
@@ -30,11 +44,6 @@ interface HistoryItem {
   timestamp: number;
   txSignature: string | null;
 }
-
-// ─── Helpers ──────────────────────────────────────────────────
-const truncateSig = (s: string) => `${s.slice(0, 6)}…${s.slice(-6)}`;
-const getExplorerUrl = (sig: string) =>
-  `https://explorer.solana.com/tx/${sig}?cluster=devnet`;
 
 // ─── Status Message Component ─────────────────────────────────
 function StatusBanner({ status }: { status: StatusState }) {
@@ -73,9 +82,44 @@ export default function Home() {
   const { connection } = useConnection();
   const wallet = useWallet();
   const { connected, publicKey } = wallet;
+  const { showToast } = useToast();
 
-  // ── Wallet Balance ──────────────────────────────────────────
+  // ── Wallet Balance & Live Protocol Stats ────────────────────
   const [balance, setBalance] = useState<number | null>(null);
+  const [protocolStats, setProtocolStats] = useState<{
+    works: number | null;
+    disputes: number | null;
+  }>({ works: null, disputes: null });
+
+  useEffect(() => {
+    let cancelled = false;
+    const fetchStats = async () => {
+      try {
+        const [contentAccts, disputeAccts] = await Promise.all([
+          connection.getProgramAccounts(PROGRAM_ID, {
+            dataSlice: { offset: 0, length: 0 },
+            filters: [{ dataSize: CONTENT_ACCOUNT_SIZE }],
+          }),
+          connection.getProgramAccounts(PROGRAM_ID, {
+            dataSlice: { offset: 0, length: 0 },
+            filters: [{ dataSize: DISPUTE_ACCOUNT_SIZE }],
+          }),
+        ]);
+        if (!cancelled) {
+          setProtocolStats({
+            works: contentAccts.length,
+            disputes: disputeAccts.length,
+          });
+        }
+      } catch (err) {
+        console.error("Failed to fetch protocol stats:", err);
+      }
+    };
+    fetchStats();
+    return () => {
+      cancelled = true;
+    };
+  }, [connection]);
 
   useEffect(() => {
     if (!publicKey) {
@@ -91,18 +135,29 @@ export default function Home() {
     };
   }, [publicKey, connection]);
 
-  // ── Program Instance ────────────────────────────────────────
+  // ── Program Instances ───────────────────────────────────────
   const getProgram = useCallback(() => {
     if (!wallet.publicKey || !wallet.signTransaction) return null;
     const provider = new AnchorProvider(connection, wallet as any, { commitment: "confirmed" });
     return new Program(IDL as Idl, provider);
   }, [connection, wallet]);
 
+  const getReadOnlyProgram = useCallback(() => {
+    const dummyWallet = {
+      publicKey: wallet.publicKey || null,
+      signTransaction: () => Promise.reject(),
+      signAllTransactions: () => Promise.reject(),
+    };
+    const provider = new AnchorProvider(connection, dummyWallet as any, { commitment: "confirmed" });
+    return new Program(IDL as Idl, provider);
+  }, [connection, wallet.publicKey]);
+
   // ── Section 1: Commit & Mint State ──────────────────────────
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [pHash, setPHash] = useState<string>("");
+  const [copiedHash, setCopiedHash] = useState(false);
   const [isDuplicate, setIsDuplicate] = useState(false);
   const [committed, setCommitted] = useState(false);
   const [minted, setMinted] = useState(false);
@@ -124,7 +179,7 @@ export default function Home() {
       setMintTx("");
       setMetadataUri("");
       setIsDuplicate(false);
-      setCommitStatus({ message: "Generating SHA-256 hash...", type: "loading" });
+      setCommitStatus({ message: "Generating SHA-256 fingerprint locally...", type: "loading" });
 
       const buf = await f.arrayBuffer();
       const wordArray = CryptoJS.lib.WordArray.create(buf as ArrayBuffer);
@@ -143,10 +198,16 @@ export default function Home() {
           });
         } else {
           setIsDuplicate(false);
-          setCommitStatus({ message: "Content hash ready for on-chain commitment.", type: "success" });
+          setCommitStatus({
+            message: "SHA-256 fingerprint ready for on-chain commitment.",
+            type: "success",
+          });
         }
       } catch {
-        setCommitStatus({ message: "Content hash ready for on-chain commitment.", type: "success" });
+        setCommitStatus({
+          message: "SHA-256 fingerprint ready for on-chain commitment.",
+          type: "success",
+        });
       }
     },
     [connection]
@@ -169,6 +230,19 @@ export default function Home() {
     [processFile]
   );
 
+  const handleCopyHash = async (e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!pHash || typeof window === "undefined") return;
+    try {
+      await navigator.clipboard.writeText(pHash);
+      setCopiedHash(true);
+      showToast({ title: "Fingerprint copied", description: "64-char SHA-256 hex copied.", type: "info" });
+      setTimeout(() => setCopiedHash(false), 2000);
+    } catch {
+      // Ignore clipboard failure
+    }
+  };
+
   const handleCommit = async () => {
     if (!connected || !pHash || !publicKey || !file || isDuplicate) return;
     const program = getProgram();
@@ -186,7 +260,10 @@ export default function Home() {
 
       setCommitTx(sig);
       setCommitted(true);
-      setCommitStatus({ message: "Commit recorded on-chain. Pinning metadata to IPFS...", type: "loading" });
+      setCommitStatus({
+        message: "Commit recorded on-chain. Pinning metadata to IPFS...",
+        type: "loading",
+      });
 
       const fd = new FormData();
       fd.append("file", file);
@@ -197,7 +274,16 @@ export default function Home() {
       if (!res.ok) throw new Error(data.error || "IPFS pinning failed");
 
       setMetadataUri(data.metadataUri);
-      setCommitStatus({ message: "IPFS metadata pinned. Ready to mint cNFT.", type: "success" });
+      setCommitStatus({
+        message: "IPFS metadata pinned. Ready to finalize & mint receipt.",
+        type: "success",
+      });
+      showToast({
+        title: "Content committed & pinned to IPFS",
+        description: "Click step 2 to finalize your on-chain provenance record.",
+        type: "success",
+        txSignature: sig,
+      });
     } catch (err: any) {
       const dup = err?.message?.includes("already in use") || err?.message?.includes("0x0");
       setCommitStatus({
@@ -219,7 +305,7 @@ export default function Home() {
     if (!program) return;
 
     setIsMinting(true);
-    setCommitStatus({ message: "Minting compressed NFT on Solana...", type: "loading" });
+    setCommitStatus({ message: "Finalizing on-chain metadata & receipt...", type: "loading" });
 
     try {
       const [pda] = deriveContentRecordPDA(pHash);
@@ -244,10 +330,23 @@ export default function Home() {
 
       setMintTx(sig);
       setMinted(true);
-      setCommitStatus({ message: "cNFT minted. Originality receipt finalized.", type: "success" });
+      setProtocolStats((prev) => ({
+        ...prev,
+        works: prev.works !== null ? prev.works + 1 : 1,
+      }));
+      setCommitStatus({
+        message: "Receipt finalized on Solana! Now visible in Community Feed.",
+        type: "success",
+      });
+      showToast({
+        title: "Originality receipt finalized!",
+        description: "Your work is now live in the Community Feed.",
+        type: "success",
+        txSignature: sig,
+      });
     } catch (err: any) {
       setCommitStatus({
-        message: `Minting failed: ${err?.message ?? "Unknown error"}`,
+        message: `Finalization failed: ${err?.message ?? "Unknown error"}`,
         type: "error",
       });
     } finally {
@@ -260,9 +359,14 @@ export default function Home() {
   const [checkerFile, setCheckerFile] = useState<File | null>(null);
   const [checkerPreviewUrl, setCheckerPreviewUrl] = useState<string | null>(null);
   const [checkerHash, setCheckerHash] = useState<string>("");
-  const [checkerResult, setCheckerResult] = useState<{ claimed: boolean; creator?: string; timestamp?: number } | null>(null);
+  const [checkerResult, setCheckerResult] = useState<{
+    claimed: boolean;
+    creator?: string;
+    timestamp?: number;
+  } | null>(null);
   const [isCheckerLoading, setIsCheckerLoading] = useState(false);
   const [checkerStatus, setCheckerStatus] = useState<StatusState>({ message: "", type: "idle" });
+  const [copiedCheckerBlink, setCopiedCheckerBlink] = useState(false);
 
   const processCheckerFile = useCallback(
     async (f: File) => {
@@ -271,41 +375,29 @@ export default function Home() {
       setCheckerHash("");
       setCheckerResult(null);
       setIsCheckerLoading(true);
-      setCheckerStatus({ message: "Generating SHA-256 hash...", type: "loading" });
+      setCheckerStatus({ message: "Generating SHA-256 fingerprint...", type: "loading" });
 
       try {
         const buf = await f.arrayBuffer();
         const wordArray = CryptoJS.lib.WordArray.create(buf as ArrayBuffer);
         const hash = CryptoJS.SHA256(wordArray).toString(CryptoJS.enc.Hex);
         setCheckerHash(hash);
-        setCheckerStatus({ message: "Querying blockchain for PDA...", type: "loading" });
+        setCheckerStatus({ message: "Querying Solana Devnet for ContentRecord PDA...", type: "loading" });
 
         const [pda] = deriveContentRecordPDA(hash);
-        
-        const program = getProgram();
-        if (program) {
-          try {
-            const record = await (program.account as any).contentRecord.fetch(pda);
-            setCheckerResult({
-              claimed: true,
-              creator: record.creator.toString(),
-              timestamp: record.commitTime.toNumber(),
-            });
-            setCheckerStatus({ message: "Image is already claimed on-chain.", type: "warn" });
-          } catch {
-            setCheckerResult({ claimed: false });
-            setCheckerStatus({ message: "Image is original (not claimed).", type: "success" });
-          }
-        } else {
-          // Fallback if wallet not connected, just check account existence
-          const info = await connection.getAccountInfo(pda);
-          if (info) {
-             setCheckerResult({ claimed: true }); // Can't decode without program easily, but know it exists
-             setCheckerStatus({ message: "Image is already claimed on-chain.", type: "warn" });
-          } else {
-             setCheckerResult({ claimed: false });
-             setCheckerStatus({ message: "Image is original (not claimed).", type: "success" });
-          }
+        const program = getReadOnlyProgram();
+
+        try {
+          const record = await (program.account as any).contentRecord.fetch(pda);
+          setCheckerResult({
+            claimed: true,
+            creator: record.creator.toString(),
+            timestamp: record.commitTime.toNumber(),
+          });
+          setCheckerStatus({ message: "Image is already claimed on-chain.", type: "warn" });
+        } catch {
+          setCheckerResult({ claimed: false });
+          setCheckerStatus({ message: "Image is original (unclaimed).", type: "success" });
         }
       } catch (err: any) {
         setCheckerStatus({ message: `Checker failed: ${err?.message}`, type: "error" });
@@ -313,7 +405,7 @@ export default function Home() {
         setIsCheckerLoading(false);
       }
     },
-    [connection, getProgram]
+    [getReadOnlyProgram]
   );
 
   const handleCheckerFileDrop = useCallback(
@@ -335,7 +427,7 @@ export default function Home() {
 
   const [isBuying, setIsBuying] = useState(false);
   const [licenseTx, setLicenseTx] = useState("");
-  
+
   const handleBuyLicense = async () => {
     if (!connected || !publicKey || !checkerHash || !checkerResult?.creator) return;
     const program = getProgram();
@@ -354,7 +446,7 @@ export default function Home() {
       }
 
       const sig = await (program.methods as any)
-        .purchaseLicense(new BN(100_000_000))
+        .purchaseLicense(new BN(LICENSE_FEE_LAMPORTS))
         .accounts({
           buyer: publicKey,
           creatorWallet,
@@ -363,15 +455,43 @@ export default function Home() {
         })
         .rpc();
 
+      saveLocalLicense(publicKey.toString(), checkerHash);
       setLicenseTx(sig);
       setCheckerStatus({
-        message: `License issued. 0.1 SOL transferred to creator (${truncateSig(creatorWallet.toString())}).`,
+        message: `License issued. 0.1 SOL transferred to creator (${truncateSig(
+          creatorWallet.toString()
+        )}).`,
         type: "success",
       });
+      showToast({
+        title: "License purchased (0.1 SOL)",
+        description: "Added to your Profile → My Licenses.",
+        type: "success",
+        txSignature: sig,
+      });
     } catch (err: any) {
-      setCheckerStatus({ message: `Transfer failed: ${err?.message ?? "Unknown error"}`, type: "error" });
+      setCheckerStatus({
+        message: `Transfer failed: ${err?.message ?? "Unknown error"}`,
+        type: "error",
+      });
     } finally {
       setIsBuying(false);
+    }
+  };
+
+  const handleCopyCheckerBlink = async () => {
+    if (!checkerHash || typeof window === "undefined") return;
+    try {
+      await navigator.clipboard.writeText(getBlinkUrl(window.location.origin, checkerHash));
+      setCopiedCheckerBlink(true);
+      showToast({
+        title: "Solana Blink copied!",
+        description: "Shareable 0.1 SOL license Blink URL copied.",
+        type: "success",
+      });
+      setTimeout(() => setCopiedCheckerBlink(false), 2000);
+    } catch {
+      // Ignore clipboard failure
     }
   };
 
@@ -387,17 +507,15 @@ export default function Home() {
 
     setIsHistoryLoading(true);
     try {
-      // 1. Fetch ContentRecord accounts where creator == connected wallet
       const records = await (program.account as any).contentRecord.all([
         {
           memcmp: {
-            offset: 8, // Discriminator is 8 bytes, so creator pubkey starts at offset 8
+            offset: 8,
             bytes: publicKey.toBase58(),
           },
         },
       ]);
 
-      // 2. Fetch the transaction signature for each record PDA to display in UI
       const items: HistoryItem[] = await Promise.all(
         records.map(async (recordObj: any) => {
           const pda = recordObj.publicKey;
@@ -407,14 +525,12 @@ export default function Home() {
           try {
             const sigs = await connection.getSignaturesForAddress(pda, { limit: 5 });
             if (sigs.length > 0) {
-              // The oldest signature in this small batch is typically the creation tx
               txSignature = sigs[sigs.length - 1].signature;
             }
           } catch (e) {
             console.error("Failed to fetch sig for", pda.toString(), e);
           }
 
-          // Anchor parses enums as objects like { minted: {} }
           const statusKey = Object.keys(data.status)[0] || "unknown";
 
           return {
@@ -427,49 +543,67 @@ export default function Home() {
         })
       );
 
-      // 3. Sort by timestamp descending
       items.sort((a, b) => b.timestamp - a.timestamp);
       setHistory(items);
       setHasFetchedHistory(true);
     } catch (err) {
       console.error("Failed to load history:", err);
+      showToast({
+        title: "Failed to load history",
+        description: "Could not fetch on-chain records from Devnet.",
+        type: "error",
+      });
     } finally {
       setIsHistoryLoading(false);
     }
   };
 
+  const programIdStr = PROGRAM_ID.toBase58();
+  const stepperStep = minted ? 3 : committed ? 2 : pHash ? 1 : 0;
+
   // ── Render ──────────────────────────────────────────────────
   return (
     <main className="relative min-h-screen bg-[#050505] text-[#e5e5e7] selection:bg-purple-900/40 selection:text-purple-200">
-      {/* Background ambient particles (fixed, subtle, non-intrusive) */}
       <BackgroundCanvas />
 
-      <div className="relative z-10 mx-auto max-w-3xl px-6 py-16 flex flex-col gap-12">
-
+      <div className="relative z-10 mx-auto max-w-3xl px-6 py-12 sm:py-16 flex flex-col gap-10">
         {/* Header / Brand */}
         <header className="flex flex-col items-center text-center gap-4">
+          <div className="inline-flex items-center gap-2 rounded-full border border-purple-800/40 bg-purple-950/30 px-3.5 py-1 text-[11px] font-mono text-purple-200">
+            <ShieldCheck size={13} className="text-purple-400" />
+            On-Chain Media Provenance &amp; Dispute Protocol
+          </div>
           <h1 className="text-5xl sm:text-6xl font-bold tracking-tight text-zinc-100 font-heading">
             Kredence
           </h1>
           <p className="text-sm sm:text-base text-zinc-400 max-w-lg leading-relaxed font-sans">
-            Commit-reveal originality verification &amp; compressed NFT receipt issuance for digital media.
+            Commit-reveal originality verification, instant SOL licensing, and whistleblower-governed
+            dispute resolution on Solana.
           </p>
         </header>
 
         {/* Wallet Adapter Bar */}
         <div className="flex flex-col items-center gap-3">
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center justify-center gap-3">
             <WalletMultiButton />
-            <a href="/feed" className="flex items-center justify-center rounded-xl bg-purple-600 hover:bg-purple-500 px-5 py-3 text-sm font-bold text-white shadow-[0_0_20px_rgba(147,51,234,0.3)] transition-all">
+            <Link
+              href="/feed"
+              className="flex items-center justify-center rounded-xl bg-purple-600 hover:bg-purple-500 px-5 py-3 text-sm font-bold text-white shadow-[0_0_20px_rgba(147,51,234,0.3)] transition-all"
+            >
               Go to Community Feed →
-            </a>
+            </Link>
           </div>
           {connected && balance !== null && (
             <div className="flex items-center gap-2 text-xs font-mono text-zinc-400">
-              <span className={`h-1.5 w-1.5 rounded-full ${balance < 0.01 ? "bg-amber-400" : "bg-emerald-400"}`} />
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  balance < 0.01 ? "bg-amber-400" : "bg-emerald-400"
+                }`}
+              />
               {balance < 0.01 ? (
                 <span className="text-amber-300/90">
-                  Low SOL balance ({balance.toFixed(3)}). Run <code className="text-zinc-300">solana airdrop 10</code>
+                  Low SOL balance ({balance.toFixed(3)}). Run{" "}
+                  <code className="text-zinc-300">solana airdrop 2</code>
                 </span>
               ) : (
                 <span>Balance: {balance.toFixed(4)} SOL</span>
@@ -478,9 +612,34 @@ export default function Home() {
           )}
         </div>
 
+        {/* Live Protocol Stats Strip */}
+        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          <div className="rounded-2xl border border-zinc-800/70 bg-[#0a0a0d]/80 backdrop-blur-md p-4">
+            <p className="text-[11px] font-mono text-zinc-500 uppercase">Protected Works</p>
+            <p className="text-xl font-bold font-heading text-zinc-100 mt-1">
+              {protocolStats.works !== null ? protocolStats.works : "—"}
+            </p>
+          </div>
+          <div className="rounded-2xl border border-zinc-800/70 bg-[#0a0a0d]/80 backdrop-blur-md p-4">
+            <p className="text-[11px] font-mono text-zinc-500 uppercase">Live Disputes</p>
+            <p className="text-xl font-bold font-heading text-amber-300 mt-1">
+              {protocolStats.disputes !== null ? protocolStats.disputes : "—"}
+            </p>
+          </div>
+          <div className="rounded-2xl border border-zinc-800/70 bg-[#0a0a0d]/80 backdrop-blur-md p-4">
+            <p className="text-[11px] font-mono text-zinc-500 uppercase">License Royalty</p>
+            <p className="text-xl font-bold font-heading text-purple-300 mt-1">0.1 SOL</p>
+          </div>
+          <div className="rounded-2xl border border-zinc-800/70 bg-[#0a0a0d]/80 backdrop-blur-md p-4">
+            <p className="text-[11px] font-mono text-zinc-500 uppercase">Reputation</p>
+            <p className="text-sm font-bold font-heading text-emerald-300 mt-2">
+              Token-2022 Soulbound
+            </p>
+          </div>
+        </div>
+
         {/* CARDS (ALWAYS VISIBLE) */}
         <div className="flex flex-col gap-8">
-
           {/* CARD 1: Commit & Mint */}
           <section className="rounded-3xl border border-zinc-800/70 bg-[#0a0a0d]/80 backdrop-blur-md p-8 sm:p-10 flex flex-col gap-6 shadow-2xl shadow-black/50">
             <div className="flex items-center justify-between border-b border-zinc-800/50 pb-5">
@@ -489,10 +648,37 @@ export default function Home() {
                   01
                 </div>
                 <div>
-                  <h2 className="text-sm font-medium text-zinc-200 font-heading">Commit &amp; Mint Content</h2>
-                  <p className="text-[11px] text-zinc-400 font-mono">Hash generation, PDA commitment &amp; cNFT creation</p>
+                  <h2 className="text-sm font-medium text-zinc-200 font-heading">
+                    Commit &amp; Register Content
+                  </h2>
+                  <p className="text-[11px] text-zinc-400 font-mono">
+                    Local SHA-256 fingerprint, PDA commitment &amp; IPFS reveal
+                  </p>
                 </div>
               </div>
+            </div>
+
+            {/* 3-Step Progress Stepper */}
+            <div className="grid grid-cols-3 gap-2 text-[11px] font-mono">
+              {[
+                { idx: 1, label: "1. Local SHA-256" },
+                { idx: 2, label: "2. Commit PDA" },
+                { idx: 3, label: "3. IPFS + Finalize" },
+              ].map((step) => {
+                const active = stepperStep >= step.idx;
+                return (
+                  <div
+                    key={step.idx}
+                    className={`rounded-lg border px-2.5 py-1.5 text-center transition-colors ${
+                      active
+                        ? "border-purple-700/50 bg-purple-950/30 text-purple-200"
+                        : "border-zinc-800/70 bg-zinc-900/30 text-zinc-500"
+                    }`}
+                  >
+                    {step.label}
+                  </div>
+                );
+              })}
             </div>
 
             {/* Upload Dropzone */}
@@ -510,6 +696,7 @@ export default function Home() {
             >
               {previewUrl ? (
                 <div className="flex items-center gap-4 text-left">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
                     src={previewUrl}
                     alt="preview"
@@ -518,13 +705,23 @@ export default function Home() {
                   <div className="min-w-0 flex-1">
                     <p className="text-xs font-medium text-zinc-200 truncate">{file?.name}</p>
                     {pHash && (
-                      <p className="text-[11px] font-mono text-zinc-400 mt-0.5 truncate">
-                        pHash: {pHash.slice(0, 24)}…
-                      </p>
+                      <div className="flex items-center gap-2 mt-0.5">
+                        <p className="text-[11px] font-mono text-zinc-400 truncate">
+                          SHA-256: {pHash.slice(0, 20)}…{pHash.slice(-8)}
+                        </p>
+                        <button
+                          type="button"
+                          onClick={handleCopyHash}
+                          className="inline-flex items-center gap-1 rounded-md border border-zinc-700/60 bg-zinc-900 px-1.5 py-0.5 text-[10px] font-mono text-zinc-300 hover:text-white"
+                        >
+                          {copiedHash ? <Check size={11} className="text-emerald-400" /> : <Copy size={11} />}
+                          {copiedHash ? "Copied" : "Copy"}
+                        </button>
+                      </div>
                     )}
                     {isDuplicate && (
                       <p className="text-[11px] font-mono text-amber-300/90 mt-1">
-                        ⚠️ Duplicate registered on-chain
+                        ⚠️ Duplicate already registered on-chain
                       </p>
                     )}
                   </div>
@@ -533,10 +730,18 @@ export default function Home() {
               ) : (
                 <div className="py-6 flex flex-col items-center gap-1.5">
                   <p className="text-xs font-medium text-zinc-300">Select or drop media file</p>
-                  <p className="text-[11px] font-mono text-zinc-400">PNG, JPG, WEBP — processed locally via SHA-256</p>
+                  <p className="text-[11px] font-mono text-zinc-400">
+                    PNG, JPG, WEBP — hashed locally in browser via SHA-256
+                  </p>
                 </div>
               )}
-              <input ref={fileInputRef} type="file" accept="image/*" onChange={handleFileChange} className="hidden" />
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/*"
+                onChange={handleFileChange}
+                className="hidden"
+              />
             </div>
 
             {/* Action Buttons */}
@@ -552,7 +757,13 @@ export default function Home() {
                     : "bg-purple-900/50 hover:bg-purple-800/60 border border-purple-700/50 text-purple-100 disabled:opacity-40 disabled:cursor-not-allowed"
                 }`}
               >
-                {!connected ? "Connect Wallet" : committed ? "✓ 1. Committed" : isCommitting ? "Committing..." : "1. Commit Content"}
+                {!connected
+                  ? "Connect Wallet"
+                  : committed
+                  ? "✓ 1. Committed"
+                  : isCommitting
+                  ? "Committing..."
+                  : "1. Commit Content"}
               </button>
 
               <button
@@ -566,7 +777,15 @@ export default function Home() {
                     : "bg-emerald-900/50 hover:bg-emerald-800/60 border border-emerald-700/50 text-emerald-100 disabled:opacity-40 disabled:cursor-not-allowed"
                 }`}
               >
-                {!connected ? "Connect Wallet" : minted ? "✓ 2. Minted" : isMinting ? "Minting..." : committed && !metadataUri ? "Pinning IPFS..." : "2. Mint cNFT"}
+                {!connected
+                  ? "Connect Wallet"
+                  : minted
+                  ? "✓ 2. Finalized"
+                  : isMinting
+                  ? "Finalizing..."
+                  : committed && !metadataUri
+                  ? "Pinning IPFS..."
+                  : "2. Finalize Receipt"}
               </button>
             </div>
 
@@ -593,7 +812,7 @@ export default function Home() {
                     rel="noopener noreferrer"
                     className="text-[11px] font-mono text-emerald-300/80 hover:text-emerald-200 transition-colors"
                   >
-                    → Mint Tx: {truncateSig(mintTx)}
+                    → Reveal Tx: {truncateSig(mintTx)}
                   </a>
                 )}
               </div>
@@ -601,15 +820,22 @@ export default function Home() {
           </section>
 
           {/* CARD 2: Originality Checker */}
-          <section id="originality-check" className="rounded-3xl border border-zinc-800/70 bg-[#0a0a0d]/80 backdrop-blur-md p-8 sm:p-10 flex flex-col gap-6 shadow-2xl shadow-black/50">
+          <section
+            id="originality-check"
+            className="rounded-3xl border border-zinc-800/70 bg-[#0a0a0d]/80 backdrop-blur-md p-8 sm:p-10 flex flex-col gap-6 shadow-2xl shadow-black/50"
+          >
             <div className="flex items-center justify-between border-b border-zinc-800/50 pb-5">
               <div className="flex items-center gap-2.5">
                 <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-indigo-950/40 border border-indigo-800/40 text-indigo-200 text-xs font-mono">
                   02
                 </div>
                 <div>
-                  <h2 className="text-sm font-medium text-zinc-200 font-heading">Originality Checker</h2>
-                  <p className="text-[11px] text-zinc-400 font-mono">Verify if an image is already claimed on Kredence</p>
+                  <h2 className="text-sm font-medium text-zinc-200 font-heading">
+                    Originality Checker
+                  </h2>
+                  <p className="text-[11px] text-zinc-400 font-mono">
+                    Verify if an image is already claimed on Kredence (works without wallet)
+                  </p>
                 </div>
               </div>
             </div>
@@ -631,6 +857,7 @@ export default function Home() {
             >
               {checkerPreviewUrl ? (
                 <div className="flex items-center gap-4 text-left">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img
                     src={checkerPreviewUrl}
                     alt="preview"
@@ -641,14 +868,26 @@ export default function Home() {
                       {checkerFile?.name}
                     </p>
                     <p className="text-[11px] font-mono text-zinc-500 truncate mt-1">
-                      Hash: {checkerHash.slice(0, 12)}...{checkerHash.slice(-12)}
+                      {isCheckerLoading
+                        ? "Checking Devnet..."
+                        : `Hash: ${checkerHash.slice(0, 12)}...${checkerHash.slice(-12)}`}
                     </p>
                   </div>
                 </div>
               ) : (
                 <div className="flex flex-col items-center justify-center py-2">
-                  <svg className="w-8 h-8 text-zinc-600 mb-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" />
+                  <svg
+                    className="w-8 h-8 text-zinc-600 mb-3"
+                    fill="none"
+                    stroke="currentColor"
+                    viewBox="0 0 24 24"
+                  >
+                    <path
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      strokeWidth={1.5}
+                      d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"
+                    />
                   </svg>
                   <p className="text-sm font-medium text-zinc-300">
                     Select or drop an image to check
@@ -680,50 +919,84 @@ export default function Home() {
                   <div className="flex items-center gap-2">
                     <div
                       className={`h-2 w-2 rounded-full ${
-                        checkerResult.claimed ? "bg-amber-500 shadow-[0_0_8px_rgba(245,158,11,0.6)]" : "bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.6)]"
+                        checkerResult.claimed
+                          ? "bg-amber-500 shadow-[0_0_8px_rgba(245,158,11,0.6)]"
+                          : "bg-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.6)]"
                       }`}
                     />
-                    <span className={`text-[13px] font-medium ${checkerResult.claimed ? "text-amber-200" : "text-emerald-200"}`}>
+                    <span
+                      className={`text-[13px] font-medium ${
+                        checkerResult.claimed ? "text-amber-200" : "text-emerald-200"
+                      }`}
+                    >
                       {checkerResult.claimed ? "Already Claimed" : "Unclaimed (Original)"}
                     </span>
                   </div>
-                  
-                  <p className={`text-[11px] ${checkerResult.claimed ? "text-amber-200/70" : "text-emerald-200/70"}`}>
+
+                  <p
+                    className={`text-[11px] ${
+                      checkerResult.claimed ? "text-amber-200/70" : "text-emerald-200/70"
+                    }`}
+                  >
                     {checkerResult.claimed
-                      ? "This image is registered on the Kredence protocol. You can license it directly from the creator below."
-                      : "This image has not been registered. You can claim it using the Commit & Mint card above."}
+                      ? "This image is registered on the Kredence protocol. You can license it directly from the owner below."
+                      : "This image has not been registered. You can claim it using the Commit & Register card above."}
                   </p>
                 </div>
 
                 {checkerResult.claimed && checkerResult.creator && (
                   <div className="mt-1 pt-3 border-t border-amber-900/30 flex flex-col gap-3">
                     <div className="flex flex-col gap-1 text-[11px] font-mono text-amber-200/80">
-                      <p>Creator: {checkerResult.creator}</p>
+                      <p className="break-all">Owner: {checkerResult.creator}</p>
                       {checkerResult.timestamp && (
-                        <p>Date: {new Date(checkerResult.timestamp * 1000).toLocaleString()}</p>
+                        <p>
+                          Committed: {new Date(checkerResult.timestamp * 1000).toLocaleString()}
+                        </p>
                       )}
                     </div>
-                    
-                    <button
-                      onClick={handleBuyLicense}
-                      disabled={!connected || isBuying || checkerResult.creator === publicKey?.toString()}
-                      className="rounded-xl border border-amber-700/50 bg-amber-900/40 hover:bg-amber-800/50 px-4 py-2.5 text-xs font-medium text-amber-100 disabled:opacity-40 disabled:cursor-not-allowed transition-all mt-1"
-                    >
-                      {!connected 
-                        ? "Connect Wallet to License" 
-                        : checkerResult.creator === publicKey?.toString() 
-                        ? "You are the creator" 
-                        : isBuying 
-                        ? "Processing Transfer..." 
-                        : "Purchase License (0.1 SOL)"}
-                    </button>
+
+                    <div className="flex flex-col sm:flex-row gap-2.5 mt-1">
+                      <button
+                        onClick={handleBuyLicense}
+                        disabled={
+                          !connected || isBuying || checkerResult.creator === publicKey?.toString()
+                        }
+                        className="flex-1 rounded-xl border border-amber-700/50 bg-amber-900/40 hover:bg-amber-800/50 px-4 py-2.5 text-xs font-medium text-amber-100 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
+                      >
+                        {!connected
+                          ? "Connect Wallet to License"
+                          : checkerResult.creator === publicKey?.toString()
+                          ? "You are the owner"
+                          : isBuying
+                          ? "Processing Transfer..."
+                          : "Purchase License (0.1 SOL)"}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={handleCopyCheckerBlink}
+                        className="rounded-xl border border-zinc-700/60 bg-zinc-900/60 hover:bg-zinc-800/70 px-4 py-2.5 text-xs font-medium text-zinc-200 transition-all flex items-center justify-center gap-1.5"
+                      >
+                        {copiedCheckerBlink ? (
+                          <>
+                            <Check size={14} className="text-emerald-400" />
+                            Blink Copied
+                          </>
+                        ) : (
+                          <>
+                            <Share2 size={14} className="text-purple-400" />
+                            Copy Solana Blink
+                          </>
+                        )}
+                      </button>
+                    </div>
                   </div>
                 )}
               </div>
             )}
 
             <StatusBanner status={checkerStatus} />
-            
+
             {licenseTx && (
               <a
                 href={getExplorerUrl(licenseTx)}
@@ -737,15 +1010,22 @@ export default function Home() {
           </section>
 
           {/* CARD 3: My Claims History */}
-          <section id="history" className="rounded-3xl border border-zinc-800/70 bg-[#0a0a0d]/80 backdrop-blur-md p-8 sm:p-10 flex flex-col gap-6 shadow-2xl shadow-black/50">
+          <section
+            id="history"
+            className="rounded-3xl border border-zinc-800/70 bg-[#0a0a0d]/80 backdrop-blur-md p-8 sm:p-10 flex flex-col gap-6 shadow-2xl shadow-black/50"
+          >
             <div className="flex items-center justify-between border-b border-zinc-800/50 pb-5">
               <div className="flex items-center gap-2.5">
                 <div className="flex h-7 w-7 items-center justify-center rounded-lg bg-sky-950/40 border border-sky-800/40 text-sky-200 text-xs font-mono">
                   03
                 </div>
                 <div>
-                  <h2 className="text-sm font-medium text-zinc-200 font-heading">My Claims History</h2>
-                  <p className="text-[11px] text-zinc-400 font-mono">View your protected assets and on-chain transaction receipts</p>
+                  <h2 className="text-sm font-medium text-zinc-200 font-heading">
+                    My Claims History
+                  </h2>
+                  <p className="text-[11px] text-zinc-400 font-mono">
+                    View your protected assets and on-chain transaction receipts
+                  </p>
                 </div>
               </div>
               <button
@@ -768,7 +1048,10 @@ export default function Home() {
             ) : history.length > 0 ? (
               <div className="flex flex-col gap-3">
                 {history.map((item, idx) => (
-                  <div key={idx} className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl border border-zinc-800/50 bg-zinc-900/20 hover:bg-zinc-900/40 transition-colors">
+                  <div
+                    key={idx}
+                    className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 p-4 rounded-xl border border-zinc-800/50 bg-zinc-900/20 hover:bg-zinc-900/40 transition-colors"
+                  >
                     <div className="flex flex-col gap-1 text-[11px] font-mono">
                       <p className="text-zinc-300">
                         <span className="text-zinc-500">Hash: </span>
@@ -779,14 +1062,20 @@ export default function Home() {
                         {new Date(item.timestamp * 1000).toLocaleString()}
                       </p>
                     </div>
-                    
+
                     <div className="flex flex-col sm:items-end gap-1.5">
-                      <span className={`px-2 py-0.5 rounded-full text-[10px] uppercase font-bold tracking-wider inline-flex items-center gap-1.5 self-start sm:self-end ${
-                        item.status.toLowerCase() === 'minted' 
-                          ? "bg-emerald-950/40 text-emerald-300 border border-emerald-800/50" 
-                          : "bg-purple-950/40 text-purple-300 border border-purple-800/50"
-                      }`}>
-                        <span className={`h-1 w-1 rounded-full ${item.status.toLowerCase() === 'minted' ? "bg-emerald-400" : "bg-purple-400"}`} />
+                      <span
+                        className={`px-2 py-0.5 rounded-full text-[10px] uppercase font-bold tracking-wider inline-flex items-center gap-1.5 self-start sm:self-end ${
+                          item.status.toLowerCase() === "minted"
+                            ? "bg-emerald-950/40 text-emerald-300 border border-emerald-800/50"
+                            : "bg-purple-950/40 text-purple-300 border border-purple-800/50"
+                        }`}
+                      >
+                        <span
+                          className={`h-1 w-1 rounded-full ${
+                            item.status.toLowerCase() === "minted" ? "bg-emerald-400" : "bg-purple-400"
+                          }`}
+                        />
                         {item.status}
                       </span>
                       {item.txSignature && (
@@ -805,14 +1094,21 @@ export default function Home() {
               </div>
             ) : null}
           </section>
-
         </div>
 
         {/* Footer */}
-        <footer className="text-center text-[11px] font-mono text-zinc-500 pt-4">
-          Kredence Protocol · Anchor Program <span className="text-zinc-400">J8zY5tEUx…jptbp</span>
+        <footer className="text-center text-[11px] font-mono text-zinc-500 pt-4 flex items-center justify-center gap-1.5 flex-wrap">
+          <span>Kredence Protocol · Devnet Anchor Program</span>
+          <a
+            href={getAddressExplorerUrl(programIdStr)}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-zinc-300 hover:text-purple-300 inline-flex items-center gap-1 underline underline-offset-2"
+          >
+            {programIdStr.slice(0, 8)}…{programIdStr.slice(-6)}
+            <ExternalLink size={10} />
+          </a>
         </footer>
-
       </div>
     </main>
   );

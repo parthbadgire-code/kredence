@@ -8,11 +8,11 @@ In the modern digital landscape, content is easily stolen. Memes are reposted wi
 ## 💡 The Kredence Solution
 Kredence leverages Solana's high throughput and low costs to solve this through a **Commit-Reveal scheme combined with Compressed NFTs (cNFTs) and Game-Theoretic Disputes**.
 
-1. **In-Browser Hashing**: We generate a unique SHA-256 fingerprint (pHash) of an image entirely locally. Your unminted art never hits a centralized server before protection is verified.
+1. **In-Browser Hashing**: We generate a unique 64-character SHA-256 fingerprint locally in the browser. Your media never hits a centralized server before on-chain commitment.
 2. **Immutable Commitment**: We store this fingerprint in a Solana Program Derived Address (PDA). The blockchain timestamps this transaction forever.
-3. **cNFT Receipts**: The protocol issues a gas-efficient compressed NFT to the creator's wallet acting as a verifiable receipt.
-4. **Community Disputes**: Anyone can stake SOL to challenge the originality of content. The community votes using a reputation token, and if proven stolen, **ownership of the content is programmatically transferred to the whistleblower**.
-5. **Trustless Licensing**: Any buyer can verify if an image is claimed and purchase a license in one click, routing a 0.1 SOL royalty directly to the verified creator.
+3. **IPFS Metadata & cNFT Receipts**: Pinata pins the image + metadata to IPFS, and the protocol finalizes the on-chain provenance receipt (with Bubblegum cNFT Merkle tree support).
+4. **Community Disputes**: Anyone can stake 0.05 SOL to challenge the originality of content. The community votes using soulbound `KRED_REP` (Token-2022) reputation, and if proven stolen, **ownership of the content is programmatically transferred to the whistleblower**.
+5. **Trustless Licensing & Solana Blinks**: Any buyer can verify if an image is claimed and purchase a license in one click (or via a shareable Solana Action / Blink URL), routing a 0.1 SOL royalty directly to the verified owner.
 
 ## 🏗️ Architecture Flow
 
@@ -59,7 +59,10 @@ Kredence is self-policing. If a bad actor uploads someone else's art, the commun
 ## 🔬 Technical Highlights
 
 ### 1. Deterministic PDA Collision Prevention
-The core state of Kredence is the `ContentRecord` PDA. The seed for this PDA is the actual SHA-256 hash of the image. Because the hash acts as the seed, **it is mathematically impossible to register the same image twice**. The smart contract automatically rejects any transaction trying to initialize a PDA that already exists.
+The core state of Kredence is the `ContentRecord` PDA. The seed for this PDA splits the 64-byte SHA-256 hex fingerprint into two 32-byte slices (`["content_v2", hash[0..32], hash[32..64]]`). Because the fingerprint acts as the seed, **it is mathematically impossible to register the exact same image twice**. The smart contract automatically rejects any transaction trying to initialize a PDA that already exists. *(Future V2: dual SHA-256 + 64-bit DCT perceptual hash indexing to catch near-duplicate crops/re-encodes.)*
+
+### 2. Solana Actions (Blinks) Licensing
+Each registered asset exposes a `@solana/actions` endpoint (`/api/actions/license?hash=...` + `/actions.json`) so anyone can copy a shareable Solana Blink link and license content for 0.1 SOL directly from supported wallets or feeds.
 
 ### 2. State Rent Optimization via cNFTs
 Traditional NFTs on Solana cost roughly ~0.012 SOL in state rent. Kredence utilizes **Metaplex Bubblegum** to mint Compressed NFTs (cNFTs) into a shared public Merkle Tree. The actual data is pushed to the Solana ledger via the SPL Noop (Log Wrapper) program, dropping the minting cost to a fraction of a cent.
@@ -112,6 +115,6 @@ npm run dev
 Navigate to `http://localhost:3000` to start protecting and licensing your digital media!
 
 ## 🛠 Tech Stack
-- **Frontend:** Next.js 15, React 19, TailwindCSS v4, Web3.js
+- **Frontend:** Next.js 16, React 19, TailwindCSS v4, Web3.js, `@solana/actions` (Blinks)
 - **Smart Contract:** Solana, Anchor Framework, Rust
-- **Infrastructure:** Metaplex Bubblegum (cNFTs), SPL Account Compression, Token-2022, Pinata (IPFS)
+- **Infrastructure:** Metaplex Bubblegum, SPL Account Compression, Token-2022 (Soulbound Transfer Hook), Pinata (IPFS)

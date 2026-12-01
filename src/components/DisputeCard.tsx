@@ -1,15 +1,23 @@
+"use client";
+
 import { useState, useEffect } from "react";
 import { Clock, ShieldCheck, Gavel, BarChart2, Coins, Zap, ExternalLink } from "lucide-react";
 import Link from "next/link";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
-import { Program, AnchorProvider, Idl, BN } from "@coral-xyz/anchor";
+import { Program, AnchorProvider, Idl } from "@coral-xyz/anchor";
 import { PublicKey, SystemProgram } from "@solana/web3.js";
 import IDL from "@/lib/idl.json";
-import { getAssociatedTokenAddressSync, TOKEN_2022_PROGRAM_ID, ASSOCIATED_TOKEN_PROGRAM_ID } from "@solana/spl-token";
-
-// KRED_REP Token-2022 mint — created on Devnet, mint authority = program PDA
-const KRED_REP_MINT = new PublicKey("6u6qVLPhpwyMy9PbtAA1P8q1PKG1615mohCW6HcuXEAB");
-const CHALLENGER_STAKE_SOL = 0.05;
+import {
+  KRED_REP_MINT,
+  deriveMintAuthorityPDA,
+  deriveVoteReceiptPDA,
+} from "@/lib/constants";
+import { useToast } from "./ToastProvider";
+import {
+  getAssociatedTokenAddressSync,
+  TOKEN_2022_PROGRAM_ID,
+  ASSOCIATED_TOKEN_PROGRAM_ID,
+} from "@solana/spl-token";
 
 interface DisputeCardProps {
   disputePda: string;
@@ -38,9 +46,12 @@ export default function DisputeCard({
   totalWinningVotes = 0,
   onRefresh,
 }: DisputeCardProps) {
-  const [timeLeft, setTimeLeft] = useState(Math.max(0, endTime - Math.floor(Date.now() / 1000)));
+  const [timeLeft, setTimeLeft] = useState(() =>
+    Math.max(0, endTime - Math.floor(Date.now() / 1000))
+  );
   const { connection } = useConnection();
   const wallet = useWallet();
+  const { showToast } = useToast();
   const [isVoting, setIsVoting] = useState(false);
   const [isResolving, setIsResolving] = useState(false);
   const [isClaiming, setIsClaiming] = useState(false);
@@ -68,22 +79,21 @@ export default function DisputeCard({
 
   // Check if wallet has a vote_receipt for this dispute
   useEffect(() => {
-    if (!wallet.publicKey) return;
+    if (!wallet.publicKey) {
+      setHasVoteReceipt(false);
+      setVotedFor(null);
+      setMyVoteWeight(0);
+      setHasClaimed(false);
+      return;
+    }
     const check = async () => {
       setIsCheckingVote(true);
       try {
-        const program = getProgram();
         const disputePubkey = new PublicKey(disputePda);
-        const [voteReceiptPda] = PublicKey.findProgramAddressSync(
-          [Buffer.from("vote_receipt"), disputePubkey.toBuffer(), wallet.publicKey!.toBuffer()],
-          program.programId
-        );
+        const [voteReceiptPda] = deriveVoteReceiptPDA(disputePubkey, wallet.publicKey!);
         const acct = await connection.getAccountInfo(voteReceiptPda);
         if (acct) {
           setHasVoteReceipt(true);
-          // Decode choice and weight from VoteReceipt
-          // discriminator[8] + voter[32] + dispute[32] = 72 bytes
-          // choice[1] is at 72, weight[8] is at 73, claimed[1] is at 81
           if (acct.data.length >= 82) {
             const choice = acct.data[72];
             setVotedFor(choice);
@@ -108,7 +118,9 @@ export default function DisputeCard({
   }, [wallet.publicKey, disputePda, connection, isResolved]);
 
   const formatTime = (seconds: number) => {
-    const m = Math.floor(seconds / 60).toString().padStart(2, "0");
+    const m = Math.floor(seconds / 60)
+      .toString()
+      .padStart(2, "0");
     const s = (seconds % 60).toString().padStart(2, "0");
     return `${m}:${s}`;
   };
@@ -117,29 +129,30 @@ export default function DisputeCard({
   const originalPct = totalVotes > 0 ? Math.round((originalVotes / totalVotes) * 100) : 50;
   const counterfeitPct = 100 - originalPct;
 
-  // Estimated reward calculation (pro-rata from prize pool)
   const estimatedRewardLamports =
     isResolved && totalWinningVotes > 0 && myVoteWeight > 0
       ? Math.floor((myVoteWeight * prizePool) / totalWinningVotes)
       : totalVotes > 0 && prizePool > 0
-      ? Math.floor(prizePool / Math.max(totalVotes, 1)) // rough estimate for active disputes
+      ? Math.floor(prizePool / Math.max(totalVotes, 1))
       : 0;
   const estimatedRewardSOL = (estimatedRewardLamports / 1e9).toFixed(4);
   const prizePoolSOL = (prizePool / 1e9).toFixed(4);
 
   const handleVote = async (choice: number) => {
-    if (!wallet.publicKey) return alert("Connect your wallet first");
+    if (!wallet.publicKey) {
+      showToast({
+        title: "Wallet required",
+        description: "Connect your wallet first to cast a vote.",
+        type: "warn",
+      });
+      return;
+    }
     setIsVoting(true);
     try {
       const program = getProgram();
       const disputeRecordPubkey = new PublicKey(disputePda);
+      const [voteReceipt] = deriveVoteReceiptPDA(disputeRecordPubkey, wallet.publicKey);
 
-      const [voteReceipt] = PublicKey.findProgramAddressSync(
-        [Buffer.from("vote_receipt"), disputeRecordPubkey.toBuffer(), wallet.publicKey.toBuffer()],
-        program.programId
-      );
-
-      // repTokenAccount: voter's KRED_REP ATA — may not exist, contract handles gracefully
       const repTokenAccount = getAssociatedTokenAddressSync(
         KRED_REP_MINT,
         wallet.publicKey,
@@ -147,7 +160,7 @@ export default function DisputeCard({
         TOKEN_2022_PROGRAM_ID
       );
 
-      await program.methods
+      const sig = await program.methods
         .castVote(choice)
         .accounts({
           disputeRecord: disputeRecordPubkey,
@@ -160,52 +173,80 @@ export default function DisputeCard({
 
       setVotedFor(choice);
       setHasVoteReceipt(true);
-      alert(`Vote cast for ${choice === 1 ? "Original ✅" : "Challenger ❌"}!`);
+      showToast({
+        title: `Vote cast for ${choice === 1 ? "Original ✅" : "Challenger ❌"}`,
+        description: "Vote recorded on-chain.",
+        type: "success",
+        txSignature: sig,
+      });
       onRefresh?.();
     } catch (e: any) {
       console.error("Vote error:", e);
-      alert("Failed to vote: " + (e?.message ?? String(e)));
+      showToast({
+        title: "Failed to vote",
+        description: e?.message ?? String(e),
+        type: "error",
+      });
     } finally {
       setIsVoting(false);
     }
   };
 
   const handleResolve = async () => {
-    if (!wallet.publicKey) return alert("Connect your wallet first");
+    if (!wallet.publicKey) {
+      showToast({
+        title: "Wallet required",
+        description: "Connect your wallet first to resolve this dispute.",
+        type: "warn",
+      });
+      return;
+    }
     setIsResolving(true);
     try {
       const program = getProgram();
       const disputeRecordPubkey = new PublicKey(disputePda);
 
-      await program.methods
+      const sig = await program.methods
         .resolveDispute()
-        .accounts({ 
+        .accounts({
           disputeRecord: disputeRecordPubkey,
-          contentRecord: new PublicKey(contentMint)
+          contentRecord: new PublicKey(contentMint),
         } as any)
         .rpc();
 
-      alert("Dispute Resolved!");
+      showToast({
+        title: "Dispute resolved on-chain!",
+        description: "Jury tally finalized.",
+        type: "success",
+        txSignature: sig,
+      });
       onRefresh?.();
     } catch (e: any) {
       console.error("Resolve error:", e);
-      alert("Failed to resolve: " + (e?.message ?? String(e)));
+      showToast({
+        title: "Failed to resolve",
+        description: e?.message ?? String(e),
+        type: "error",
+      });
     } finally {
       setIsResolving(false);
     }
   };
 
   const handleClaim = async () => {
-    if (!wallet.publicKey) return alert("Connect your wallet first");
+    if (!wallet.publicKey) {
+      showToast({
+        title: "Wallet required",
+        description: "Connect your wallet first to claim rewards.",
+        type: "warn",
+      });
+      return;
+    }
     setIsClaiming(true);
     try {
       const program = getProgram();
       const disputeRecordPubkey = new PublicKey(disputePda);
-
-      const [voteReceipt] = PublicKey.findProgramAddressSync(
-        [Buffer.from("vote_receipt"), disputeRecordPubkey.toBuffer(), wallet.publicKey.toBuffer()],
-        program.programId
-      );
+      const [voteReceipt] = deriveVoteReceiptPDA(disputeRecordPubkey, wallet.publicKey);
 
       const winnerTokenAccount = getAssociatedTokenAddressSync(
         KRED_REP_MINT,
@@ -214,12 +255,9 @@ export default function DisputeCard({
         TOKEN_2022_PROGRAM_ID
       );
 
-      const [mintAuthorityPda] = PublicKey.findProgramAddressSync(
-        [Buffer.from("mint_authority")],
-        program.programId
-      );
+      const [mintAuthorityPda] = deriveMintAuthorityPDA();
 
-      await program.methods
+      const sig = await program.methods
         .claimReward()
         .accounts({
           disputeRecord: disputeRecordPubkey,
@@ -234,11 +272,21 @@ export default function DisputeCard({
         } as any)
         .rpc();
 
-      alert(`🎉 Claimed! Received ${estimatedRewardSOL} SOL + 1 KRED_REP badge!`);
+      setHasClaimed(true);
+      showToast({
+        title: `Claimed ${estimatedRewardSOL} SOL + 1 KRED_REP!`,
+        description: "Reward and reputation badge minted.",
+        type: "success",
+        txSignature: sig,
+      });
       onRefresh?.();
     } catch (e: any) {
       console.error("Claim error:", e);
-      alert("Failed to claim: " + (e?.message ?? String(e)));
+      showToast({
+        title: "Failed to claim",
+        description: e?.message ?? String(e),
+        type: "error",
+      });
     } finally {
       setIsClaiming(false);
     }
@@ -246,7 +294,6 @@ export default function DisputeCard({
 
   return (
     <div className="flex flex-col gap-4 rounded-3xl border border-amber-900/30 bg-[#0a0a0d]/90 backdrop-blur-md p-6 shadow-2xl">
-
       {/* Header */}
       <div className="flex justify-between items-start">
         <div>
@@ -255,17 +302,22 @@ export default function DisputeCard({
           </h3>
           <div className="flex items-center gap-3">
             <p className="text-xs text-zinc-500 mt-0.5">Creator: {creator.slice(0, 8)}...</p>
-            <Link href={`/dispute/${disputePda}`} className="text-xs font-bold text-amber-500 hover:text-amber-400 flex items-center gap-1 transition-colors mt-0.5 border border-amber-900/50 bg-amber-950/20 px-2 py-0.5 rounded-full">
+            <Link
+              href={`/dispute/${disputePda}`}
+              className="text-xs font-bold text-amber-500 hover:text-amber-400 flex items-center gap-1 transition-colors mt-0.5 border border-amber-900/50 bg-amber-950/20 px-2 py-0.5 rounded-full"
+            >
               View Evidence <ExternalLink size={10} />
             </Link>
           </div>
         </div>
         {!isResolved ? (
-          <div className={`flex items-center gap-2 px-3 py-1.5 rounded-full font-mono font-bold text-sm ${
-            timeLeft > 0
-              ? "bg-amber-950/30 border border-amber-900/50 text-amber-400 animate-pulse"
-              : "bg-zinc-800/50 border border-zinc-700/50 text-zinc-400"
-          }`}>
+          <div
+            className={`flex items-center gap-2 px-3 py-1.5 rounded-full font-mono font-bold text-sm ${
+              timeLeft > 0
+                ? "bg-amber-950/30 border border-amber-900/50 text-amber-400 animate-pulse"
+                : "bg-zinc-800/50 border border-zinc-700/50 text-zinc-400"
+            }`}
+          >
             <Clock size={14} />
             <span>{timeLeft > 0 ? formatTime(timeLeft) : "Ended"}</span>
           </div>
@@ -286,16 +338,26 @@ export default function DisputeCard({
         <span className="text-sm font-bold font-mono text-amber-300">{prizePoolSOL} SOL</span>
       </div>
 
-      {/* Vote Tally Bar — hidden while voting is active to prevent bias */}
-      {(timeLeft === 0 || isResolved) ? (
+      {/* Vote Tally Bar */}
+      {timeLeft === 0 || isResolved ? (
         <div className="flex flex-col gap-1.5">
-                  <div className="flex items-center justify-between text-xs font-mono mb-1 text-zinc-400">
-                    <span className="flex items-center gap-1"><ShieldCheck size={12}/> Original</span>
-                    <span className="flex items-center gap-1">Challenger <Zap size={12}/></span>
-                  </div>
+          <div className="flex items-center justify-between text-xs font-mono mb-1 text-zinc-400">
+            <span className="flex items-center gap-1">
+              <ShieldCheck size={12} /> Original
+            </span>
+            <span className="flex items-center gap-1">
+              Challenger <Zap size={12} />
+            </span>
+          </div>
           <div className="flex h-2.5 rounded-full overflow-hidden bg-zinc-800">
-            <div className="bg-emerald-500 transition-all duration-500" style={{ width: `${originalPct}%` }} />
-            <div className="bg-rose-500 transition-all duration-500" style={{ width: `${counterfeitPct}%` }} />
+            <div
+              className="bg-emerald-500 transition-all duration-500"
+              style={{ width: `${originalPct}%` }}
+            />
+            <div
+              className="bg-rose-500 transition-all duration-500"
+              style={{ width: `${counterfeitPct}%` }}
+            />
           </div>
           <div className="flex justify-between text-xs">
             <span className="text-emerald-400 font-medium">{originalPct}% Original</span>
@@ -312,15 +374,17 @@ export default function DisputeCard({
       {/* Reward estimate for active disputes */}
       {!isResolved && totalVotes > 0 && (
         <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-zinc-900/50 border border-zinc-800/50 text-xs text-zinc-400">
-          <span className="flex items-center gap-1"><Zap size={12} className="text-yellow-500" /> Est. reward per voter</span>
-          <span className="font-mono text-yellow-400">~{(prizePool / Math.max(totalVotes, 1) / 1e9).toFixed(4)} SOL</span>
+          <span className="flex items-center gap-1">
+            <Zap size={12} className="text-yellow-500" /> Est. reward per voter
+          </span>
+          <span className="font-mono text-yellow-400">
+            ~{(prizePool / Math.max(totalVotes, 1) / 1e9).toFixed(4)} SOL
+          </span>
         </div>
       )}
 
       {/* Actions */}
       <div className="flex flex-col gap-3 border-t border-zinc-800/50 pt-4">
-
-        {/* Voting phase */}
         {timeLeft > 0 && !isResolved && (
           <div className="flex gap-2 w-full">
             <button
@@ -348,12 +412,12 @@ export default function DisputeCard({
           </div>
         )}
 
-        {/* Already voted display */}
         {timeLeft > 0 && !isResolved && hasVoteReceipt && !votedFor && (
-          <p className="text-xs text-center text-zinc-500">You already voted in this dispute. Wait for the timer to end to claim your reward.</p>
+          <p className="text-xs text-center text-zinc-500">
+            You already voted in this dispute. Wait for the timer to end to claim your reward.
+          </p>
         )}
 
-        {/* Resolve phase */}
         {timeLeft === 0 && !isResolved && (
           <button
             onClick={handleResolve}
@@ -364,20 +428,25 @@ export default function DisputeCard({
           </button>
         )}
 
-        {/* Claim phase */}
         {isResolved && (
           <div className="flex flex-col gap-3">
             <div className="grid grid-cols-2 gap-2">
               <div className="p-3 rounded-lg bg-zinc-900/50 border border-zinc-800 flex flex-col gap-0.5">
                 <span className="text-xs text-zinc-500">Winner</span>
-                <span className={`text-sm font-bold ${winningSide === 1 ? "text-emerald-400" : "text-rose-400"}`}>
+                <span
+                  className={`text-sm font-bold ${
+                    winningSide === 1 ? "text-emerald-400" : "text-rose-400"
+                  }`}
+                >
                   {winningSide === 1 ? "✅ Original" : "❌ Challenger"}
                 </span>
               </div>
               {hasVoteReceipt && (
                 <div className="p-3 rounded-lg bg-zinc-900/50 border border-zinc-800 flex flex-col gap-0.5">
                   <span className="text-xs text-zinc-500">Your Reward</span>
-                  <span className="text-sm font-bold font-mono text-amber-300">{estimatedRewardSOL} SOL</span>
+                  <span className="text-sm font-bold font-mono text-amber-300">
+                    {estimatedRewardSOL} SOL
+                  </span>
                   <span className="text-xs text-blue-400">+ 1 KRED_REP</span>
                 </div>
               )}

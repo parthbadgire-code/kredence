@@ -55,7 +55,7 @@ export const POST = async (req: Request) => {
     let account: PublicKey;
     try {
       account = new PublicKey(body.account);
-    } catch (err) {
+    } catch {
       return new Response('Invalid "account" provided', {
         status: 400,
         headers,
@@ -81,7 +81,7 @@ export const POST = async (req: Request) => {
     let record: any;
     try {
         record = await (program.account as any).contentRecord.fetch(pda);
-    } catch(e) {
+    } catch {
         return new Response("Content Record not found for this hash.", {
             status: 404,
             headers,

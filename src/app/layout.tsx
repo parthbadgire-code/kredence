@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { Space_Grotesk, Inter } from "next/font/google";
 import "./globals.css";
 import SolanaProviders from "@/components/SolanaProviders";
+import { ToastProvider } from "@/components/ToastProvider";
 import NavBar from "@/components/NavBar";
 
 const spaceGrotesk = Space_Grotesk({
@@ -27,8 +28,10 @@ export default function RootLayout({
     <html lang="en" className={`${spaceGrotesk.variable} ${inter.variable}`}>
       <body className="antialiased">
         <SolanaProviders>
-          <NavBar />
-          {children}
+          <ToastProvider>
+            <NavBar />
+            {children}
+          </ToastProvider>
         </SolanaProviders>
       </body>
     </html>

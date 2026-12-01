@@ -36,7 +36,10 @@ export default function AboutUsPage() {
               </div>
               <h3 className="text-xl font-bold text-zinc-200">1. Register Original Content</h3>
               <p className="text-sm text-zinc-400 leading-relaxed">
-                When you create an image, upload it via our <strong>Originality Check</strong>. We generate a cryptographic perceptual hash (pHash) locally on your device. You then submit an on-chain transaction to register this hash to your wallet.
+                When you create an image, upload it on the <strong>Home</strong> page. We compute a
+                64-char SHA-256 cryptographic fingerprint locally in your browser (split into two
+                32-byte PDA seeds) and record an immutable commit-reveal timestamp to your wallet
+                before any duplicate can be registered.
               </p>
             </div>
 
@@ -45,9 +48,12 @@ export default function AboutUsPage() {
               <div className="h-12 w-12 rounded-xl bg-emerald-500/10 flex items-center justify-center border border-emerald-500/20">
                 <ShieldCheck className="text-emerald-400" size={24} />
               </div>
-              <h3 className="text-xl font-bold text-zinc-200">2. Licensing & Monetization</h3>
+              <h3 className="text-xl font-bold text-zinc-200">2. Licensing &amp; Solana Blinks</h3>
               <p className="text-sm text-zinc-400 leading-relaxed">
-                Registered content appears on the <strong>Community Feed</strong>. Other users can instantly purchase a verifiable license for 0.1 SOL. The transaction natively transfers funds to your wallet and issues an immutable on-chain record of their license.
+                Registered content appears on the <strong>Community Feed</strong>. Buyers can
+                purchase a license for 0.1 SOL directly in-app or via shareable{" "}
+                <strong>Solana Actions (Blinks)</strong>, routing royalties natively to the current
+                verified owner&apos;s wallet.
               </p>
             </div>
 
@@ -58,7 +64,9 @@ export default function AboutUsPage() {
               </div>
               <h3 className="text-xl font-bold text-zinc-200">3. Opening a Dispute</h3>
               <p className="text-sm text-zinc-400 leading-relaxed">
-                If someone steals your content, you can open a dispute by locking a 0.05 SOL challenger bond. You will provide a description and evidence (like a screenshot or URL) proving you are the original owner. Your evidence is pinned to IPFS for transparency.
+                If someone uploads stolen content, any whistleblower can open a dispute by locking a
+                0.05 SOL challenger stake. You provide a description, optional screenshot, and
+                reference link pinned to IPFS for transparent jury review.
               </p>
             </div>
 
@@ -67,9 +75,12 @@ export default function AboutUsPage() {
               <div className="h-12 w-12 rounded-xl bg-blue-500/10 flex items-center justify-center border border-blue-500/20">
                 <Gavel className="text-blue-400" size={24} />
               </div>
-              <h3 className="text-xl font-bold text-zinc-200">4. Community Staked Jury</h3>
+              <h3 className="text-xl font-bold text-zinc-200">4. Reputation-Weighted Jury &amp; Ownership Transfer</h3>
               <p className="text-sm text-zinc-400 leading-relaxed">
-                Once a dispute opens, it goes to a 24-hour vote. The community reviews the evidence and stakes SOL to vote for the <strong>Creator</strong> or the <strong>Challenger</strong>. The winning side splits the losing side&apos;s staked SOL as a reward!
+                Disputes run a 2-minute live blind vote weighted by soulbound{" "}
+                <strong>KRED_REP</strong> (Token-2022) badges. Winning voters split the 0.05 SOL
+                pool pro-rata and mint a new non-transferable badge—and if the Challenger wins,{" "}
+                <strong>on-chain ContentRecord ownership transfers to the whistleblower</strong>.
               </p>
             </div>
           </div>

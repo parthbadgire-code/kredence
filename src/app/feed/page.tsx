@@ -2,7 +2,6 @@
 
 import { useState, useEffect, useCallback } from "react";
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
-import { WalletMultiButton } from "@solana/wallet-adapter-react-ui";
 import { Program, AnchorProvider, Idl } from "@coral-xyz/anchor";
 import IDL from "@/lib/idl.json";
 import BackgroundCanvas from "@/components/BackgroundCanvas";
@@ -81,7 +80,7 @@ export default function FeedPage() {
     } finally {
       setIsLoading(false);
     }
-  }, [connection, getReadOnlyProgram]);
+  }, [getReadOnlyProgram]);
 
   useEffect(() => {
     fetchFeed();
@@ -129,7 +128,7 @@ export default function FeedPage() {
               return [newItem, ...prev].sort((a, b) => b.timestamp - a.timestamp);
             }
           });
-        } catch (e) {
+        } catch {
           // Ignore decoding errors
         }
       },
